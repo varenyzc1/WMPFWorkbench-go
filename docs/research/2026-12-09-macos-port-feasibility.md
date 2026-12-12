@@ -1208,3 +1208,27 @@ SDK 作为 broker 已把真实的 `ConnectFromBrokerToNonBroker` 等 ipcz 字节
 **下一步**:稳定住 connect(循环重试直到 is_connected=1 再继续,行缓冲/实时 flush),在稳定连接上触发
 `host_request_v2`,用 mojocap 抓 `ConnectFromBrokerToNonBroker` + 请求帧的权威字节;并探明哪种 `--type`/
 `--wmpf-*` 子进程承载小程序渲染。工具已就位(`mojocap.dylib`),属可续作的明确工程,非盲猜。
+
+### 十一·补二十八：host_request 在活连接上往返成功;host_launch 签名 + 失败根因（2026-12-13）
+
+**在 `is_connected=1` 的活连接上调 `mojo_sdk_host_request` 成功往返**:3 个 JSON 探测
+(`wmpf.AppletAgentRuntimeLaunchConfig` / `wmpf.LaunchConfig::LaunchApplet` / `{}`)均 `rc=0`
+(请求已提交)。回复是**异步**填充的(用持久化缓冲 + 轮询才安全,栈缓冲会被异步写破坏),
+但 4s 内无回复 —— 对端是 `--type=utility network.mojom.NetworkService`,不实现 wmpf 接口、静默丢弃
+(与 ipcz 静默校验一致)。**机制通了,只差一个 WMPF 宿主对端。**
+
+**mojocap 捕获被堵**:write 钩子会把 harness 挂死在 `prepare_named`(SDK 运行时启动时的 write 与钩子
+在早期 malloc/锁上冲突)。但既然 host_request 本身能跑通,原始字节捕获非必需。
+
+**host_launch 静态逆向(LaunchApplet 的正确入口,connect_named 只连子进程)**:
+- 签名:`void* host_launch(const char* cfg, Params* p)`。`cfg` 非空 C 串(被拷进一个 Rust String);
+  `p` 首 `u32`=size **必须 ≥0x20**,实际拷贝 0x28(40)字节。
+- 返回 NULL 的唯一同步路径 = `0x4f28(0,0,0)` 返回 NULL。该函数读全局 `[pagebase+0xa80]`:
+  全局为空 → 首次构造(以 arg0=0 为类型)并返回非空;**全局已存在 → 要求 `[global]==arg0(=0)`,
+  否则返回 NULL**。实测裸调 host_launch 即得 NULL + 不 spawn 引擎 → 说明 SDK 构造器/某 init 已把全局
+  置成了非 0 类型,**host_launch 不能裸调,需要先用正确的 init 调用把全局上下文置为 launch 模式**。
+
+**下一步(明确、非盲猜)**:① 找出把全局 `[pagebase+0xa80]` 置为 host_launch 所需类型的 init 调用
+(交叉引用该全局的写入点:prepare_named / runtime_connect / 某导出 init),按正确顺序调用后再 host_launch;
+或 ② 让 connect_named 连到一个承载 wmpf 宿主接口的引擎进程类型(非 network utility),再 host_request
+`AppletAgentRuntimeLaunch` 收异步回复。两条路都已定位到"差一步",均属可续工程。

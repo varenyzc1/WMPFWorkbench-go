@@ -38,6 +38,7 @@ static const char *kSyms[] = {
 };
 
 int main(int argc, char **argv) {
+    setvbuf(stderr, NULL, _IONBF, 0);   // unbuffered: no output lost if killed
     if (argc < 2) { fprintf(stderr, "usage: %s /path/to/WeChatAppEx.app\n", argv[0]); return 2; }
     char path[4096];
     snprintf(path, sizeof path, "%s/Contents/Frameworks/libmojo_sdk.dylib", argv[1]);
@@ -136,14 +137,61 @@ int main(int argc, char **argv) {
     // Poll + retry connect_named, giving the engine time to start and look up the
     // bootstrap name. Each call alarm-bounded so a block is visible.
     signal(SIGALRM, alrm);
-    for (int i = 0; i < 10; i++) {
+    int connected = 0;
+    for (int i = 0; i < 20; i++) {
         alarm(8);
         int rc = connect_named(handle);
         alarm(0);
         int ic = is_connected(handle);
         fprintf(stderr, "[SDK] try %d: connect_named -> %d; is_connected=%d\n", i, rc, ic);
-        if (ic || rc == 0) break;
-        usleep(500000);
+        if (ic) { connected = 1; break; }
+        usleep(300000);
+    }
+
+    // On a live connection, probe the WMPF request surface via host_request (JSON).
+    // Request layout (reversed): {u64 field0 @0x0; const char* json @0x8; u32 len @0x10}.
+    // Reply (reversed): {u32 tag @0x0; ...; const char* body @0x10; u32 body_len @0x18}.
+    if (connected) {
+        typedef int (*req_fn)(void *, void *, void *);
+        req_fn host_request = (req_fn)dlsym(h, "mojo_sdk_host_request");
+        fprintf(stderr, "[SDK] CONNECTED. host_request=%p — probing WMPF surface\n",
+                (void *)host_request);
+        if (host_request) {
+            const char *probes[] = {
+                "{\"name\":\"wmpf.AppletAgentRuntimeLaunchConfig\"}",
+                "{\"interface\":\"wmpf.LaunchConfig\",\"method\":\"LaunchApplet\"}",
+                "{}",
+            };
+            // Reply is filled ASYNCHRONOUSLY by the runtime, so the buffer must stay
+            // live and be polled (a stack buffer reused per iteration would be clobbered).
+            static uint8_t reply[3][256];
+            memset(reply, 0, sizeof reply);
+            for (int k = 0; k < 3; k++) {
+                struct { uint64_t f0; const char *json; uint32_t len; uint8_t pad[44]; } rq;
+                memset(&rq, 0, sizeof rq);
+                rq.json = probes[k]; rq.len = (uint32_t)strlen(probes[k]);
+                alarm(6);
+                int rr = host_request(handle, &rq, reply[k]);
+                alarm(0);
+                fprintf(stderr, "[SDK] probe %d submitted rc=%d\n", k, rr);
+            }
+            // Poll all reply buffers for ~4s waiting for the async fill.
+            for (int w = 0; w < 20; w++) {
+                usleep(200000);
+                for (int k = 0; k < 3; k++) {
+                    uint32_t tag; memcpy(&tag, reply[k], 4);
+                    const char *body; memcpy(&body, reply[k] + 0x10, 8);
+                    uint32_t blen; memcpy(&blen, reply[k] + 0x18, 4);
+                    if (tag != 0 || body != NULL) {
+                        fprintf(stderr, "[SDK] reply[%d] @%.1fs tag=%u body=%p blen=%u\n",
+                                k, w * 0.2, tag, (void *)body, blen);
+                        if (body && blen > 0 && blen < 8192)
+                            fprintf(stderr, "[SDK]   body: %.*s\n", (int)blen, body);
+                        memset(reply[k], 0, 256);   // mark reported
+                    }
+                }
+            }
+        }
     }
     kill(epid, SIGKILL); int st; waitpid(epid, &st, 0);
     fprintf(stderr, "[SDK] engine reaped status=0x%x\n", st);
