@@ -1328,3 +1328,16 @@ handle[1]=host_launch    +0x30=45237000  +0xf8(runtime)=0x0          +0x150=0   
 - 但**"启动真实小程序"这一步,不是再补几步 RE 就能达成的——它需要微信账号的登录态与加密**,属认证/产品边界,
   不在干净室原生移植可达成的范围内(除非接受与活微信进程互操作,这超出当前约束)。
 - 当前可交付的 Mac 原生成果 = **离线/MCP/签名 GUI/wx-dump sidecar 线(PR #10),今天即可运行**。
+
+### 十一·补三十三：方向2 证伪 —— 本机无运行中的微信可提供登录态（2026-12-13）
+
+核实约束内的唯一潜在出路(非注入、连活微信拿 iLink 登录态转移):**本机微信未运行**
+(进程列表无 WeChat/微信;已注册 mach 服务仅 com.tencent.Lemon.trash / 输入法 / WeWork,
+无任何 wxa/ilink/mojo 端点)。故无已登录微信可提供 `WxaRuntimeLoginTransfer`。
+
+**最终判定(已穷尽)**:在当前机器 + 当前约束下,"原生启动真实小程序"不可达,因三者叠加:
+(1) LaunchApplet 必须加密;(2) 必须 iLink 登录态转移;(3) 本机无运行/已登录的微信可提供之,
+且注入微信被约束禁止。这是认证/加密边界,非 RE 深度问题。
+
+**真实且可复用的成果**:SDK 传输层全线打通(rendezvous/channel_mac、is_connected=1、host_request rc=0、
+host_launch/0x5120 根因与运行时内省工具 malloccap)。可运行的 Mac 原生交付 = PR #10(离线/MCP/签名GUI/sidecar)。
