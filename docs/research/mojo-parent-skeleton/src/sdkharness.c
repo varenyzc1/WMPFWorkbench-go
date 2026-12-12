@@ -90,6 +90,22 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[SDK] Stage4: host_launch(cfg=\"%s\")...\n", lcfg);
         void *lh = host_launch(lcfg, &lp);
         fprintf(stderr, "[SDK] host_launch -> handle=%p\n", lh);
+        // If malloccap is loaded, inspect the (leaked) 0x220 handle(s) host_launch built.
+        extern void *g_h220[] __attribute__((weak));
+        extern int g_h220_n __attribute__((weak));
+        if (&g_h220_n && g_h220_n > 0) {
+            int cnt = g_h220_n < 64 ? g_h220_n : 64;
+            fprintf(stderr, "[SDK] malloccap saw %d x 0x220 handle(s)\n", g_h220_n);
+            for (int i = 0; i < cnt; i++) {
+                uint8_t *H = (uint8_t *)g_h220[i];
+                if (!H) continue;
+                uint64_t rt; memcpy(&rt, H + 0xf8, 8);
+                uint8_t st150 = H[0x150];
+                uint32_t st30; memcpy(&st30, H + 0x30, 4);
+                fprintf(stderr, "[SDK]   handle[%d]=%p  +0x30=%u  +0xf8(runtime)=0x%llx  +0x150=%u\n",
+                        i, (void *)H, st30, (unsigned long long)rt, st150);
+            }
+        }
         for (int i = 0; i < 20 && lh; i++) {
             int ic = is_connected(lh);
             fprintf(stderr, "[SDK] t=%ds is_connected=%d\n", i/2, ic);

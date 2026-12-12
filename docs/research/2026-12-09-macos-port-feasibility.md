@@ -1256,3 +1256,33 @@ SDK 作为 broker 已把真实的 `ConnectFromBrokerToNonBroker` 等 ipcz 字节
 **可续的非 lldb 方案**:在 harness 内 interpose `malloc` 记录那次 0x220(544)字节分配的指针,host_launch
 返回后(handle 虽被 drop,字节多半还在)读 `+0x30/+0xf8/+0x150`,即可无 lldb 看到 handle 状态;
 或由用户在**非沙箱终端**跑 lldb 断 `host_launch+0x4c`/`+0xe8`(0x5120 调用处)读寄存器,一次定论。
+
+### 十一·补三十：本沙箱内运行时观测全途径受阻 —— 需非沙箱 lldb 定论（2026-12-13）
+
+为无 lldb 读 host_launch 的 handle 状态(`+0x30`/`+0xf8`/`+0x150`),依次尝试全部失败:
+- **lldb**:本沙箱无 TTY,`lldb -b -o run -o quit -- /trivial` 只输出 target-create 即止(批处理输出丢失)。
+- **write interpose**:挂死在 prepare_named(SDK 运行时早期 write 与钩子在 malloc/锁上冲突)。
+- **malloc interpose**:`dlsym(RTLD_NEXT,"malloc")` 自身调用 malloc → 无限递归挂死。
+- **free interpose**(用 `malloc_size(p)==0x220` 识别 + 泄漏 handle):加 bootstrap 保护后仍挂/无输出 ——
+  进程内泄漏所有 0x220 释放过于侵入,破坏分配器/运行时状态。
+
+**结论**:host_launch 的失败定论需要运行时观测,而这在当前沙箱环境被每一条可用途径阻断。
+`sdkharness.c` 已含 malloccap 读出分支(弱符号;需 `-Wl,-undefined,dynamic_lookup` 链接),
+一旦有可用的运行时手段即可直接用。
+
+**交给用户的一次性定论命令(非沙箱终端)**:
+```
+cd <scratchpad>/mojo-parent
+USE_LAUNCH=1 lldb -- ./sdkharness "$PWD/WeChatAppEx.app" 5A4RE8SF68.com.tencent.xinWeChat
+# (lldb) br set -n mojo_sdk_host_launch
+# (lldb) run
+# (lldb) br set -a 'mojo_sdk_host_launch+0xe8'   # 0x5120 调用处(真正启动)
+# (lldb) c
+# 到断点后:
+# (lldb) register read x0 x1       # x0=handle, x1=cfg
+# (lldb) x/4xg $x0+0xf8            # 运行时指针是否非空
+# (lldb) x/1xb $x0+0x150           # 状态校验结果(需==1)
+# (lldb) x/4xw $x0+0x30            # 状态(期望含 3)
+# (lldb) finish                    # 看 0x5120 返回值(w0 bit0=成功位)
+```
+读到这几个值即可定论是"运行时未就绪"、"状态校验失败"还是"cfg 格式不被 0x5120 接受",随后针对性修 params/cfg。
