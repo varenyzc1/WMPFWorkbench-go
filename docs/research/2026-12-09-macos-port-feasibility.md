@@ -1307,3 +1307,24 @@ handle[1]=host_launch    +0x30=45237000  +0xf8(runtime)=0x0          +0x150=0   
   两种现成 handle 各缺一半。host_launch 本应同时具备,但其 0xa254 初始化不建 runtime。
 
 **可复用能力**:malloccap 现可在运行时读/改任意 SDK handle 字段,是后续驱动 SDK 内部的关键工具。
+
+### 十一·补三十二：根本边界 —— 原生启动小程序需微信登录态转移 + 加密（2026-12-13）
+
+经 SDK 深度逆向(补二十六~三十一:连接通、请求通、host_launch/0x5120 完整定位到运行时内省级别)后,
+回头核实"能否最终跑起来"这一根本问题。引擎字符串给出硬性门:
+- `force encrypt enabled, rejecting non encrypted LaunchApplet` —— **LaunchApplet 必须加密**。
+- `flue.ilink_service.WxaRuntimeLoginTransferReq/Resp`、`ilink.IlinkLoginRequest`、
+  `login_status=kIlinkRequireAutoLogin`、`idp-need-login` —— **启动小程序运行时需要一次 iLink 登录态转移**
+  (由已登录的微信主体转交给引擎)。真实 argv 里也有 `--utility-sub-type=flue.mojom.ILinkServiceHost`。
+- 二进制里**无**免登录/免加密/本地调试包旁路(所有 "bypass" 命中均为代理/Node 权限等无关项)。
+
+**结论(实事求是)**:原生"跑一个小程序"被微信自身的**登录态 + 加密**设计所 gated。加密密钥与 iLink 登录会话
+来自真实微信账号;干净室移植的 Workbench **无法凭空伪造**。在本机唯一可行的来源是从**正在运行、已登录的微信**
+取得登录态转移 —— 而这需要与活微信进程互操作,**与用户既定约束(只在自有进程内操作、绝不注入微信进程)相冲突**。
+
+因此:
+- **SDK 传输/连接/请求层已被打通**(is_connected=1、host_request rc=0、host_launch 根因与 0x5120 入口均定位),
+  这部分是真实且可复用的成果;
+- 但**"启动真实小程序"这一步,不是再补几步 RE 就能达成的——它需要微信账号的登录态与加密**,属认证/产品边界,
+  不在干净室原生移植可达成的范围内(除非接受与活微信进程互操作,这超出当前约束)。
+- 当前可交付的 Mac 原生成果 = **离线/MCP/签名 GUI/wx-dump sidecar 线(PR #10),今天即可运行**。
