@@ -78,6 +78,15 @@ int main(int argc, char **argv) {
     if (getenv("USE_LAUNCH")) {
         struct { uint32_t size; uint8_t rest[36]; } lp; memset(&lp,0,sizeof lp); lp.size=sizeof lp;
         const char *lcfg = (argc >= 3) ? argv[2] : enginePath0;
+        // host_launch and prepare_named share the type-0 singleton (both call the
+        // get-or-create with arg0=0). prepare_named is known to build it successfully,
+        // so prime the singleton with prepare_named first, then host_launch reuses it.
+        if (getenv("PRIME")) {
+            prepare_fn prepare_named2 = (prepare_fn)dlsym(h, "mojo_sdk_host_prepare_named");
+            struct { uint32_t size; uint8_t rest[36]; } pp; memset(&pp,0,sizeof pp); pp.size=sizeof pp;
+            void *ph = prepare_named2("5A4RE8SF68.com.tencent.xinWeChat", &pp);
+            fprintf(stderr, "[SDK] PRIME prepare_named -> %p (singleton built)\n", ph);
+        }
         fprintf(stderr, "[SDK] Stage4: host_launch(cfg=\"%s\")...\n", lcfg);
         void *lh = host_launch(lcfg, &lp);
         fprintf(stderr, "[SDK] host_launch -> handle=%p\n", lh);

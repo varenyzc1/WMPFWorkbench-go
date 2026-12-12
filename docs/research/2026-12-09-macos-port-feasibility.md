@@ -1232,3 +1232,27 @@ SDK 作为 broker 已把真实的 `ConnectFromBrokerToNonBroker` 等 ipcz 字节
 (交叉引用该全局的写入点:prepare_named / runtime_connect / 某导出 init),按正确顺序调用后再 host_launch;
 或 ② 让 connect_named 连到一个承载 wmpf 宿主接口的引擎进程类型(非 network utility),再 host_request
 `AppletAgentRuntimeLaunch` 收异步回复。两条路都已定位到"差一步",均属可续工程。
+
+### 十一·补二十九：host_launch 完整控制流 —— NULL 的真正两道门（2026-12-13）
+
+修正补二十八:NULL **不在** `0x4f28`(单例)。`0x4f28` 被 host_launch / prepare_named 都以
+**arg0=0** 调用(runtime_connect 用 1),是"按类型取/建单例";prepare_named 能成功,故 type-0 单例
+构建本身 OK。实测:**先 prepare_named 建好 type-0 单例(返回非空)后,host_launch 仍返回 0x0** —— 排除单例。
+
+重读 host_launch 尾部汇编,NULL 的真正来源是**两道门**:
+- `0xa254`(prepare_named 也用的 handle 初始化)从 40B params 初始化 544B handle(含 `+0xf8` 运行时、
+  `+0x30` 状态)。
+- `4ea4: mov w8,#3` + `4ec0: bl 0xb9dc4`:校验 `handle+0x30` 状态是否为 **3**,结果存 `handle+0x150`。
+- `4edc: cmp w21,#1; b.ne` + `4ee4: bl 0x5120`(真正启动,x1=cfg,用 `handle+0xf8` 运行时)+
+  `4ef0: tbnz w0,#0`:**仅当 `handle+0x150==1` 且 0x5120 返回成功位,才返回 handle;否则 4f00 `bl 0x97ec`
+  drop 掉 handle、`4f0c mov x20,#0` 返回 NULL。**
+- 现象:host_launch 返回 0x0 **且引擎未被 spawn**(machprobe 轨迹空)→ 卡在状态校验失败,或 0x5120 在
+  spawn 之前就失败(很可能运行时 `handle+0xf8` 未就绪 / cfg 格式不被 0x5120 接受)。
+
+**要定论必须观测 handle 内存**(`+0x30` 状态、`+0xf8` 运行时、`+0x150` 校验结果)与 0x5120 返回值。
+**lldb 在本沙箱环境确认完全不可用**(连 `lldb -b -o run -o quit -- /trivial` 都只打出 target-create 即无输出,
+无 TTY + 批处理输出丢失)。运行时单步这条自然路径被环境堵死。
+
+**可续的非 lldb 方案**:在 harness 内 interpose `malloc` 记录那次 0x220(544)字节分配的指针,host_launch
+返回后(handle 虽被 drop,字节多半还在)读 `+0x30/+0xf8/+0x150`,即可无 lldb 看到 handle 状态;
+或由用户在**非沙箱终端**跑 lldb 断 `host_launch+0x4c`/`+0xe8`(0x5120 调用处)读寄存器,一次定论。
