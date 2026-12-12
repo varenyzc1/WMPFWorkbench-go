@@ -1286,3 +1286,24 @@ USE_LAUNCH=1 lldb -- ./sdkharness "$PWD/WeChatAppEx.app" 5A4RE8SF68.com.tencent.
 # (lldb) finish                    # 看 0x5120 返回值(w0 bit0=成功位)
 ```
 读到这几个值即可定论是"运行时未就绪"、"状态校验失败"还是"cfg 格式不被 0x5120 接受",随后针对性修 params/cfg。
+
+### 十一·补三十一：突破 —— 运行时内省 handle 状态,host_launch NULL 根因实测确认（2026-12-13）
+
+**工具突破**:malloccap.dylib 改用底层 `malloc_zone_malloc/zone_free`(不经被钩的 malloc,**彻底无 dlsym 递归挂死**)
+拦截 544B(0x220)分配 = SDK handle,并泄漏保活,harness 遂能在**无 lldb**下读 handle 内部状态。
+
+**实测对比(PRIME: prepare_named 的 handle vs host_launch 的 handle)**:
+```
+handle[0]=prepare_named  +0x30=45237000  +0xf8(runtime)=0x10318fc80  +0x150=1   ← 可用
+handle[1]=host_launch    +0x30=45237000  +0xf8(runtime)=0x0          +0x150=0   ← 失败
+```
+**确认**:host_launch 的 NULL 根因 = 它建的全新 handle 的 **runtime(+0xf8)=NULL**(+0x150 校验随之=0);
+而 0x5120(真正启动)只**读** +0xf8、从不创建。prepare_named 的 handle 则有活 runtime。
+
+**直调内部启动器 0x5120(地址 = 导出符号 host_launch - 文件偏移 0x4dfc + 0x5120,全程自有进程)**:
+- 在 prepare_named 的 handle(有 runtime、但处"named 态")上直调 → 返回 0(bit0=0 失败),未 spawn 引擎。
+- 在 connect_named **已连上(is_connected=1)**的 handle 上直调 → 仍返回 0。
+- 结论:0x5120 需要 handle **同时**具备"launch 态(host_launch 把 +0x30 置 3 + 过 +0x150 校验)**和**活 runtime/连接";
+  两种现成 handle 各缺一半。host_launch 本应同时具备,但其 0xa254 初始化不建 runtime。
+
+**可复用能力**:malloccap 现可在运行时读/改任意 SDK handle 字段,是后续驱动 SDK 内部的关键工具。

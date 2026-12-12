@@ -75,6 +75,36 @@ int main(int argc, char **argv) {
     // Let any SDK-spawned child inherit the bootstrap tracer.
     setenv("DYLD_INSERT_LIBRARIES",
            "/private/tmp/claude-501/s/326424324263/scratchpad/mojo-parent/machprobe.dylib", 1);
+    // Direct-launch: host_launch fails only because it builds a FRESH handle whose runtime
+    // (+0xf8) is never created (0x5120, the launch, only READS +0xf8). prepare_named produces
+    // a handle WITH a live runtime at +0xf8, so call the internal launcher 0x5120 directly on
+    // prepare_named's handle, reusing its runtime. (All in our own process; address computed
+    // from the exported host_launch symbol minus its known file offset 0x4dfc.)
+    if (getenv("USE_DIRECT")) {
+        signal(SIGALRM, alrm);
+        prepare_fn prepare_named2 = (prepare_fn)dlsym(h, "mojo_sdk_host_prepare_named");
+        isconn_fn  is_conn2       = (isconn_fn)dlsym(h, "mojo_sdk_host_is_connected");
+        struct { uint32_t size; uint8_t rest[36]; } pp; memset(&pp,0,sizeof pp); pp.size=sizeof pp;
+        void *ph = prepare_named2("5A4RE8SF68.com.tencent.xinWeChat", &pp);
+        uint64_t rt = ph ? *(uint64_t *)((uint8_t *)ph + 0xf8) : 0;
+        fprintf(stderr, "[SDK] DIRECT: prepare_named -> handle=%p runtime(+0xf8)=0x%llx\n",
+                ph, (unsigned long long)rt);
+        uintptr_t base = (uintptr_t)host_launch - 0x4dfc;
+        typedef int (*launch0x5120_fn)(void *handle, const char *cfg);
+        launch0x5120_fn launch5120 = (launch0x5120_fn)(base + 0x5120);
+        const char *dcfg = (argc >= 3) ? argv[2] : "5A4RE8SF68.com.tencent.xinWeChat";
+        fprintf(stderr, "[SDK] DIRECT: base=0x%lx calling 0x5120(handle, cfg=\"%s\")\n", base, dcfg);
+        alarm(10);
+        int lr = launch5120(ph, dcfg);
+        alarm(0);
+        fprintf(stderr, "[SDK] DIRECT: 0x5120 -> %d (bit0=%d success)\n", lr, lr & 1);
+        for (int i = 0; i < 24; i++) {
+            fprintf(stderr, "[SDK] DIRECT t=%.1fs is_connected=%d\n", i * 0.5, is_conn2(ph));
+            usleep(500000);
+        }
+        return 0;
+    }
+
     if (getenv("USE_LAUNCH")) {
         struct { uint32_t size; uint8_t rest[36]; } lp; memset(&lp,0,sizeof lp); lp.size=sizeof lp;
         const char *lcfg = (argc >= 3) ? argv[2] : enginePath0;
@@ -181,6 +211,23 @@ int main(int argc, char **argv) {
         req_fn host_request = (req_fn)dlsym(h, "mojo_sdk_host_request");
         fprintf(stderr, "[SDK] CONNECTED. host_request=%p — probing WMPF surface\n",
                 (void *)host_request);
+
+        // Direct-invoke the internal launcher 0x5120 on the LIVE connected handle
+        // (its runtime+0xf8 is set AND it has a peer), reusing host_launch's launch path
+        // without host_launch's fresh-handle-with-null-runtime bug.
+        if (getenv("DIRECT5120")) {
+            uint64_t rt = *(uint64_t *)((uint8_t *)handle + 0xf8);
+            uintptr_t base = (uintptr_t)host_launch - 0x4dfc;
+            typedef int (*launch0x5120_fn)(void *, const char *);
+            launch0x5120_fn launch5120 = (launch0x5120_fn)(base + 0x5120);
+            const char *dcfg = getenv("DCFG") ? getenv("DCFG") : "wxde8ac0a21135c07d";
+            fprintf(stderr, "[SDK] DIRECT5120 on live handle (runtime=0x%llx) cfg=\"%s\"\n",
+                    (unsigned long long)rt, dcfg);
+            alarm(10);
+            int lr = launch5120(handle, dcfg);
+            alarm(0);
+            fprintf(stderr, "[SDK] DIRECT5120 0x5120 -> %d (bit0=%d)\n", lr, lr & 1);
+        }
         if (host_request) {
             const char *probes[] = {
                 "{\"name\":\"wmpf.AppletAgentRuntimeLaunchConfig\"}",
